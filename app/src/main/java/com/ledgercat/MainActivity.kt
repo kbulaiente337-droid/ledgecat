@@ -140,7 +140,8 @@ object PayParser {
     )
 
     private val WECHAT_PAY = Regex(
-        "微信支付|支付凭证|已支付|支付成功|收款到账|收款成功|收款码|二维码收款|微信支付收款|转账已收"
+        "微信支付|支付凭证|已支付|支付成功|收款到账|收款成功|收款码|二维码收款|微信支付收款|转账已收|" +
+            "微信转账|微信红包|红包已存入|已存入零钱|零钱到账|转账已收款|待收款通知"
     )
 
     private val SEG_SPLIT = Regex("[|｜\n\r\t]|[，,。;；]")
@@ -157,10 +158,13 @@ object PayParser {
     )
         private val DIRECTION_RULES: List<Pair<Regex, Direction>> = listOf(
         Regex("退款|退回|退票|退费|返现|返还") to Direction.INCOME,
+        Regex("向你转账|转账给你|给你转账|请收款|待收款|待确认收款|待接收|收到红包|领取红包|领到红包|抢到红包|红包已存入|已存入零钱") to Direction.INCOME,
+        Regex("(收到|领取|领到|抢到|已存入|已收下).{0,12}(红包|转账)") to Direction.INCOME,
         Regex("收款到账|收款成功|已收款|收款\\s*[¥￥]|收款[0-9]|微信支付收款|二维码收款|收款码") to Direction.INCOME,
         Regex("(红包|转账|零钱).{0,10}(已存入|已领取|已收下|已收|到账|入账)") to Direction.INCOME,
         Regex("(工资|薪资|奖金|绩效|利息|分红|收益|报销|返利|佣金).{0,6}(入账|到账|发放|已发|收入|代发)") to Direction.INCOME,
         Regex("收入|转入|存入|入账|到账|汇入|代发|收钱") to Direction.INCOME,
+        Regex("已发出红包|发出红包|已发出转账|你已发出|发起转账") to Direction.EXPENSE,
         Regex("已支付|支付成功|付款成功|成功付款|支付了|已付款|付款给|向.{1,24}(?:付款|转账)|转账给|还款") to Direction.EXPENSE,
         Regex("消费|支出|扣款|扣费|代扣|自动扣款|转出|汇出|取现|取款|缴费|支付|付款|刷卡") to Direction.EXPENSE
     )
@@ -244,6 +248,8 @@ object PayParser {
 
     fun guessCategory(text: String, direction: Direction): String {
         if (Regex("退款|退回|退费|退货").containsMatchIn(text)) return "退款"
+        if (Regex("红包").containsMatchIn(text)) return "红包"
+        if (Regex("转账").containsMatchIn(text)) return "转账"
         if (direction == Direction.INCOME && Regex("工资|薪资|代发").containsMatchIn(text)) return "工资"
         for ((cat, kws) in CATEGORY_HINTS) {
             if (kws.any { text.contains(it, ignoreCase = true) }) return cat
@@ -254,6 +260,50 @@ object PayParser {
     private fun sha1(s: String): String {
         val bytes = MessageDigest.getInstance("SHA-1").digest(s.toByteArray())
         return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    // ---------- 微信转账 / 微信红包 ----------
+
+    private val WX_PENDING_HINTS = listOf(
+        "[转账]", "[微信红包]", "[红包]", "微信红包", "微信转账", "待收款", "待确认收款",
+        "请收款", "待接收", "已收款", "向你转账", "转账给你", "已发出红包", "收到红包",
+        "红包已存入", "零钱到账"
+    )
+
+    private val WX_OUT_HINTS = listOf(
+        "已发出", "发出红包", "发出转账", "你已发出", "转出", "转账给", "付款给", "发起转账"
+    )
+
+    fun parseWechatPending(rawText: String, occurredAt: Long): ParsedTx? {
+        val text = rawText.replace("\n", " ").replace("\r", " ").replace("\t", " ").trim()
+        if (text.length < 4) return null
+        if (NOISE.containsMatchIn(text)) return null
+        if (WX_PENDING_HINTS.none { text.contains(it) }) return null
+        val isPacket = text.contains("红包")
+        val isTransfer = text.contains("转账")
+        if (!isPacket && !isTransfer) return null
+
+        val known = extractAmountCents(text) ?: 0L
+        val direction = if (WX_OUT_HINTS.any { text.contains(it) }) Direction.EXPENSE else Direction.INCOME
+        val category = if (isPacket) "红包" else "转账"
+        return ParsedTx(
+            amountCents = known,
+            direction = direction,
+            channel = Channel.WECHAT,
+            category = category,
+            merchant = extractMerchant(text) ?: wechatContactOf(text),
+            accountTail = null,
+            occurredAt = occurredAt,
+            source = TxSource.NOTIFICATION,
+            rawText = text,
+            dedupeKey = sha1("WX|" + text + "|" + (occurredAt / 60000L))
+        )
+    }
+
+    private fun wechatContactOf(text: String): String? {
+        val head = text.substringBefore(" | ").trim()
+        if (head.length in 2..20 && head != "微信支付" && head != "微信" && !head.startsWith("[")) return head
+        return null
     }
 }
 // ========== 三、数据库与仓库 ==========
@@ -299,6 +349,9 @@ interface TxDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(tx: TxEntity): Long
 
+    @Query("UPDATE tx SET amountCents = :cents WHERE id = :id")
+    suspend fun setAmount(id: Long, cents: Long)
+
     @Delete
     suspend fun delete(tx: TxEntity)
 }
@@ -325,6 +378,8 @@ class LedgerRepository(private val dao: TxDao) {
     fun saveAsync(p: ParsedTx) {
         Ledger.scope.launch { runCatching { save(p) } }
     }
+
+    suspend fun fillAmount(id: Long, cents: Long) = dao.setAmount(id, cents)
 
     suspend fun delete(tx: TxEntity) = dao.delete(tx)
 }
@@ -384,7 +439,11 @@ class PaymentNotificationListener : NotificationListenerService() {
         if (text.isBlank()) return
         if (channel == Channel.BANK && !PayParser.looksLikeBankNotice(text)) return
 
-        val parsed = PayParser.parse(text, channel, TxSource.NOTIFICATION, sbn.postTime) ?: return
+        var parsed = PayParser.parse(text, channel, TxSource.NOTIFICATION, sbn.postTime)
+        if (parsed == null && channel == Channel.WECHAT) {
+            parsed = PayParser.parseWechatPending(text, sbn.postTime)
+        }
+        if (parsed == null) return
         Ledger.repo.saveAsync(parsed)
     }
 
@@ -497,6 +556,7 @@ private fun LedgerScreen() {
     var permRefresh by remember { mutableIntStateOf(0) }
     var showAdd by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<TxEntity?>(null) }
+    var fillTarget by remember { mutableStateOf<TxEntity?>(null) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -571,6 +631,17 @@ private fun LedgerScreen() {
                     }
                 }
             }
+            val pendingCount = monthRows.count { it.amountCents == 0L }
+            if (pendingCount > 0) {
+                item(key = "pending_tip") {
+                    Text(
+                        "有 $pendingCount 笔转账/红包没带金额，点一下那条就能补上。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)
+                    )
+                }
+            }
             val grouped = monthRows.groupBy { dayKey(it.occurredAt) }
             grouped.forEach { (key, dayItems) ->
                 item(key = "h_$key") {
@@ -597,7 +668,11 @@ private fun LedgerScreen() {
                     }
                 }
                 items(dayItems, key = { it.id }) { tx ->
-                    TxRow(tx) { deleteTarget = tx }
+                    TxRow(
+                        tx = tx,
+                        onClick = { if (tx.amountCents == 0L) fillTarget = tx },
+                        onLongClick = { deleteTarget = tx }
+                    )
                 }
             }
         }
@@ -625,6 +700,17 @@ private fun LedgerScreen() {
                 }) { Text("删除", color = ExpenseColor) }
             },
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } }
+        )
+    }
+
+    fillTarget?.let { tx ->
+        FillAmountDialog(
+            tx = tx,
+            onDismiss = { fillTarget = null },
+            onSave = { cents ->
+                fillTarget = null
+                scope.launch { Ledger.repo.fillAmount(tx.id, cents) }
+            }
         )
     }
 }
@@ -692,12 +778,13 @@ private fun PermissionRow(label: String, granted: Boolean, action: String, onCli
 }
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TxRow(tx: TxEntity, onLongClick: () -> Unit) {
+private fun TxRow(tx: TxEntity, onClick: () -> Unit, onLongClick: () -> Unit) {
     val income = tx.direction == Direction.INCOME.name
+    val pending = tx.amountCents == 0L
     Row(
         Modifier
             .fillMaxWidth()
-            .combinedClickable(onClick = {}, onLongClick = onLongClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -724,8 +811,8 @@ private fun TxRow(tx: TxEntity, onLongClick: () -> Unit) {
         }
         Spacer(Modifier.width(8.dp))
         Text(
-            (if (income) "+" else "-") + money(tx.amountCents),
-            color = if (income) IncomeColor else ExpenseColor,
+            if (pending) "待补金额" else (if (income) "+" else "-") + money(tx.amountCents),
+            color = if (pending) MaterialTheme.colorScheme.outline else if (income) IncomeColor else ExpenseColor,
             fontWeight = FontWeight.SemiBold
         )
     }
@@ -746,6 +833,39 @@ private fun Tag(text: String) {
     }
 }
 @Composable
+private fun FillAmountDialog(tx: TxEntity, onDismiss: () -> Unit, onSave: (Long) -> Unit) {
+    var amountText by remember { mutableStateOf("") }
+    val cents = remember(amountText) {
+        val v = amountText.toBigDecimalOrNull() ?: return@remember 0L
+        v.multiply(BigDecimal(100)).setScale(0, RoundingMode.HALF_UP).toLong().coerceAtLeast(0L)
+    }
+    val income = tx.direction == Direction.INCOME.name
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (income) "这笔收入多少？" else "这笔支出多少？") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "${tx.merchant ?: tx.category} · ${Channel.valueOf(tx.channel).label}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline
+                )
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { s -> amountText = s.filter { it.isDigit() || it == '.' }.take(10) },
+                    label = { Text("金额") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = { TextButton(enabled = cents > 0, onClick = { onSave(cents) }) { Text("保存") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
+}
+
+@Composable
 private fun AddDialog(onDismiss: () -> Unit, onSave: (TxEntity) -> Unit) {
     var amountText by remember { mutableStateOf("") }
     var isIncome by remember { mutableStateOf(false) }
@@ -753,7 +873,7 @@ private fun AddDialog(onDismiss: () -> Unit, onSave: (TxEntity) -> Unit) {
     var category by remember { mutableStateOf("餐饮") }
     var merchant by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
-    val categories = listOf("餐饮", "交通", "购物", "日用", "娱乐", "医疗", "住房", "通讯", "教育", "人情", "工资", "理财", "其他")
+    val categories = listOf("餐饮", "交通", "购物", "日用", "娱乐", "医疗", "住房", "通讯", "教育", "人情", "红包", "转账", "工资", "理财", "其他")
 
     val cents = remember(amountText) {
         val v = amountText.toBigDecimalOrNull() ?: return@remember 0L
