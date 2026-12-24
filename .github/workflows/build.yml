@@ -24,7 +24,7 @@ jobs:
           java-version: '17'
 
       - name: install platform and build-tools
-        run: yes | sdkmanager --install "platforms;android-35" "build-tools;34.0.0" "platform-tools"
+        run: yes | "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-35" "build-tools;34.0.0" "platform-tools" || true
 
       - name: set up gradle
         uses: gradle/actions/setup-gradle@v4
