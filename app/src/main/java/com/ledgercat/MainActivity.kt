@@ -515,9 +515,10 @@ private fun LedgerScreen() {
     val range = remember { monthRange() }
     val monthRows = rows.filter { it.occurredAt in range }
     val expenseCents = monthRows.filter { it.direction == Direction.EXPENSE.name }.sumOf { it.amountCents }
-    val incomeCents = monthRows.filter { it.direction == Direction.INCOME.name }.sumOf { it.amountCents }    Scaffold(
-        Scaffold(
-            topBar = {
+    val incomeCents = monthRows.filter { it.direction == Direction.INCOME.name }.sumOf { it.amountCents }
+
+    Scaffold(
+        topBar = {
             TopAppBar(
                 title = { Text("记账猫") },
                 actions = {
@@ -571,16 +572,16 @@ private fun LedgerScreen() {
                 }
             }
             val grouped = monthRows.groupBy { dayKey(it.occurredAt) }
-            grouped.forEach { (key, items) ->
+            grouped.forEach { (key, dayItems) ->
                 item(key = "h_$key") {
-                    val dayExpense = items.filter { it.direction == Direction.EXPENSE.name }.sumOf { it.amountCents }
-                    val dayIncome = items.filter { it.direction == Direction.INCOME.name }.sumOf { it.amountCents }
+                    val dayExpense = dayItems.filter { it.direction == Direction.EXPENSE.name }.sumOf { it.amountCents }
+                    val dayIncome = dayItems.filter { it.direction == Direction.INCOME.name }.sumOf { it.amountCents }
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            dayHeaderFmt.format(Date(items.first().occurredAt)),
+                            dayHeaderFmt.format(Date(dayItems.first().occurredAt)),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.primary
@@ -595,7 +596,7 @@ private fun LedgerScreen() {
                         )
                     }
                 }
-                items(items, key = { it.id }) { tx ->
+                items(dayItems, key = { it.id }) { tx ->
                     TxRow(tx) { deleteTarget = tx }
                 }
             }
