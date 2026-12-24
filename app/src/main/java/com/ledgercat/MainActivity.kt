@@ -516,7 +516,8 @@ private fun LedgerScreen() {
     val monthRows = rows.filter { it.occurredAt in range }
     val expenseCents = monthRows.filter { it.direction == Direction.EXPENSE.name }.sumOf { it.amountCents }
     val incomeCents = monthRows.filter { it.direction == Direction.INCOME.name }.sumOf { it.amountCents }    Scaffold(
-        topBar = {
+        Scaffold(
+            topBar = {
             TopAppBar(
                 title = { Text("记账猫") },
                 actions = {
