@@ -32,6 +32,16 @@
             </intent-filter>
         </service>
 
+        <service
+            android:name=".WechatWatchService"
+            android:exported="true"
+            android:label="记账猫自动记账"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+        </service>
+
         <receiver
             android:name=".SmsReceiver"
             android:exported="true"
